@@ -33,15 +33,6 @@
 <body>
 <main>
   <header><h1>Expense Tracker</h1><p>Personal &amp; Icafe</p></header>
-  <section class="section" aria-labelledby="connectionTitle">
-    <h2 id="connectionTitle">Google Sheets</h2>
-    <div class="tools">
-      <button type="button" id="signIn">Connect Google Sheets</button>
-      <button type="button" id="refresh" disabled>Refresh now</button>
-    </div>
-    <p class="secondary">Refreshes every 30 seconds while this page is open.</p>
-    <p class="secondary" id="status" role="status"></p>
-  </section>
   <section class="section" aria-labelledby="overviewTitle">
     <h2 id="overviewTitle">Overview</h2>
     <label for="month">Month<select id="month"></select></label>
@@ -52,76 +43,19 @@
     <label for="log">Show entries from
       <select id="log"><option value="all">Both logs</option><option>Icafe</option><option>Personal</option></select>
     </label>
-    <p id="empty" class="secondary">Connect Google Sheets to see expenses.</p>
+    <p id="empty" class="secondary">Your expense logs are private in Google Sheets.</p>
     <ol id="entries"></ol>
   </section>
 </main>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 const byId = id => document.getElementById(id);
-const currency = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
 const monthLabel = new Intl.DateTimeFormat('en-PH', { month: 'long', year: 'numeric', timeZone: 'Asia/Manila' });
 const logs = { Icafe: [], Personal: [] };
-const config = {
-  clientId: '595891279688-ocde3cqjk5qqic8bnmu0vjgg9f3adbrq.apps.googleusercontent.com',
-  spreadsheetId: new URLSearchParams(location.hash.slice(1)).get('sheet') || '',
-};
-const scope = 'https://www.googleapis.com/auth/spreadsheets.readonly';
-let token = '', syncing = false, hasLoaded = false;
-
 function currentMonth() {
   const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Manila' }).formatToParts(new Date());
   const year = parts.find(part => part.type === 'year').value;
   const numericMonth = parts.find(part => part.type === 'month').value;
   return year + '-' + numericMonth;
-}
-
-function sheetEntries(rows, log) {
-  const entries = [];
-  for (const [date, item, amount, notes] of rows) {
-    if (typeof date !== 'number' || typeof amount !== 'number' || !Number.isFinite(date) || !Number.isFinite(amount)) continue;
-    const timestamp = Date.UTC(1899, 11, 30) + Math.floor(date) * 86400000;
-    const when = new Date(timestamp);
-    if (!Number.isFinite(when.getTime())) continue;
-    entries.push({ log, date: when.toISOString().slice(0, 10), item: String(item || 'Expense'), amount, notes });
-  }
-  return entries;
-}
-
-async function sync() {
-  if (!token || syncing) return;
-  syncing = true;
-  byId('refresh').disabled = true;
-  try {
-    const url = new URL('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(config.spreadsheetId) + '/values:batchGet');
-    url.searchParams.append('ranges', "'Icafe Expenses'!A2:D");
-    url.searchParams.append('ranges', "'Personal Expenses'!A2:D");
-    url.searchParams.set('valueRenderOption', 'UNFORMATTED_VALUE');
-    url.searchParams.set('dateTimeRenderOption', 'SERIAL_NUMBER');
-    const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
-    if (response.status === 401) {
-      token = '';
-      hasLoaded = false;
-      logs.Icafe = [];
-      logs.Personal = [];
-      render();
-      throw new Error('Your Google session expired. Connect Google Sheets again.');
-    }
-    if (response.status === 403) throw new Error('Access denied. Check that this Google account can open the spreadsheet.');
-    if (!response.ok) throw new Error('Could not refresh the spreadsheet. Try again shortly.');
-    const data = await response.json();
-    if (data.valueRanges?.length !== 2) throw new Error('The two expense tabs could not be found.');
-    logs.Icafe = sheetEntries(data.valueRanges[0].values || [], 'Icafe');
-    logs.Personal = sheetEntries(data.valueRanges[1].values || [], 'Personal');
-    hasLoaded = true;
-    render();
-    byId('status').textContent = 'Last synced at ' + new Intl.DateTimeFormat('en-PH', { timeStyle: 'short', timeZone: 'Asia/Manila' }).format(new Date()) + ' Manila time.';
-  } catch (error) {
-    byId('status').textContent = error.message;
-  } finally {
-    syncing = false;
-    byId('refresh').disabled = !token;
-  }
 }
 
 function render() {
@@ -139,54 +73,25 @@ function render() {
     const card = document.createElement('div'); card.className = 'card';
     const label = document.createElement('span'); label.textContent = log;
     const value = document.createElement('strong');
-    value.textContent = currency.format(entries.reduce((sum, entry) =>
-      sum + (log === 'Total' || log === entry.log ? entry.amount : 0), 0));
+    value.textContent = '—';
     card.append(label, value); return card;
   }));
   const logFilter = byId('log').value;
   const visible = entries.filter(entry => logFilter === 'all' || logFilter === entry.log);
   byId('empty').hidden = visible.length > 0;
-  byId('empty').textContent = hasLoaded ? 'No expenses match this view.' : 'Connect Google Sheets to see expenses.';
+  byId('empty').textContent = 'Your expense logs are private in Google Sheets.';
   byId('entries').replaceChildren(...visible.map(entry => {
     const li = document.createElement('li'), line = document.createElement('div');
     line.className = 'entry';
     const name = document.createElement('strong'), amount = document.createElement('span'), detail = document.createElement('div');
-    name.textContent = entry.item; amount.textContent = currency.format(entry.amount);
+    name.textContent = entry.item; amount.textContent = entry.amount;
     detail.textContent = [entry.date, entry.log, entry.notes].filter(Boolean).join(' · ');
     detail.className = 'secondary'; line.append(name, amount); li.append(line, detail); return li;
   }));
 }
 
-byId('signIn').addEventListener('click', () => {
-  if (!/^[A-Za-z0-9_-]{20,}$/.test(config.spreadsheetId)) {
-    byId('status').textContent = 'Open your personal dashboard link with the spreadsheet selected.';
-    return;
-  }
-  if (!config.clientId || !window.google?.accounts?.oauth2) {
-    byId('status').textContent = config.clientId ? 'Google sign-in is still loading.' : 'This site needs a Google OAuth web client ID.';
-    return;
-  }
-  const client = google.accounts.oauth2.initTokenClient({
-    client_id: config.clientId,
-    scope,
-    include_granted_scopes: false,
-    callback(response) {
-      if (response.error) {
-        byId('status').textContent = 'Google did not grant access to Sheets.';
-        return;
-      }
-      token = response.access_token;
-      sync();
-    },
-    error_callback() { byId('status').textContent = 'Google sign-in did not finish.'; },
-  });
-  client.requestAccessToken();
-});
-byId('refresh').addEventListener('click', sync);
 byId('month').addEventListener('change', render);
 byId('log').addEventListener('change', render);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-setInterval(() => { if (!document.hidden) sync(); }, 30000);
 render();
 </script>
 </body>
