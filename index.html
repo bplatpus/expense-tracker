@@ -40,10 +40,11 @@
   </section>
   <section class="section" aria-labelledby="entriesTitle">
     <h2 id="entriesTitle">Expense logs</h2>
+    <p id="status" class="secondary" role="status">Loading both logs from Google Sheets…</p>
     <label for="log">Show entries from
       <select id="log"><option value="all">Both logs</option><option>Icafe</option><option>Personal</option></select>
     </label>
-    <p id="empty" class="secondary">Your expense logs are private in Google Sheets.</p>
+    <p id="empty" class="secondary">Loading expense logs…</p>
     <ol id="entries"></ol>
   </section>
 </main>
@@ -58,11 +59,58 @@ function currentMonth() {
   return year + '-' + numericMonth;
 }
 
+
+const workbook = '1cVkWd9rMDUfa3VFg8OBM8kqcuUQjODnHzPwS1yHYb5E';
+const tabs = { Icafe: '0', Personal: '1046576770' };
+const currency = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+let loaded = false, loading = false;
+
+function dateKey(cell) {
+  const match = String(cell?.v ?? '').match(/^Date\((\d+),(\d+),(\d+)/);
+  if (!match) return '';
+  const [, y, m, d] = match;
+  return y.padStart(4, '0') + '-' + String(Number(m) + 1).padStart(2, '0') + '-' + d.padStart(2, '0');
+}
+
+async function readLog(log, gid) {
+  const url = new URL('https://docs.google.com/spreadsheets/d/' + workbook + '/gviz/tq');
+  url.search = new URLSearchParams({ gid, range: 'A1:D', headers: '1', tqx: 'out:json' });
+  const response = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+  if (!response.ok) throw new Error('Public sheet request failed');
+  const body = await response.text();
+  const start = body.indexOf('{'), end = body.lastIndexOf('}');
+  if (start < 0 || end < start) throw new Error('Invalid sheet response');
+  const result = JSON.parse(body.slice(start, end + 1));
+  if (result.status !== 'ok' || !Array.isArray(result.table?.rows)) throw new Error('Sheet data unavailable');
+  return result.table.rows.flatMap(({c: cells = []}) => {
+    const [date, item, amount, notes] = cells;
+    if (!cells.some(cell => cell?.v != null && cell.v !== '')) return [];
+    const numericAmount = typeof amount?.v === 'number' ? amount.v : null;
+    return [{log, date: dateKey(date), dateText: date?.f || '', item: String(item?.v || 'Expense'), amount: numericAmount, amountText: amount?.f || String(amount?.v ?? ''), notes: String(notes?.v ?? '')}];
+  });
+}
+
+async function syncLogs() {
+  if (loading) return;
+  loading = true;
+  try {
+    const [icafe, personal] = await Promise.all([readLog('Icafe', tabs.Icafe), readLog('Personal', tabs.Personal)]);
+    logs.Icafe = icafe;
+    logs.Personal = personal;
+    loaded = true;
+    render();
+    byId('status').textContent = 'Last updated ' + new Intl.DateTimeFormat('en-PH', { timeStyle: 'short', timeZone: 'Asia/Manila' }).format(new Date()) + ' Manila time.';
+  } catch {
+    byId('status').textContent = loaded ? 'Refresh failed. Showing the last loaded records.' : 'Could not load the public expense logs. Retrying automatically.';
+    if (!loaded) byId('empty').textContent = 'Expense logs are unavailable right now.';
+  } finally { loading = false; }
+}
+
 function render() {
   const all = Object.values(logs).flat();
   const current = currentMonth();
-  const oldMonth = byId('month').value || current;
-  const months = [...new Set([current, ...all.map(entry => entry.date.slice(0, 7))])].sort().reverse();
+  const oldMonth = byId('month').value || 'all';
+  const months = [...new Set([current, ...all.filter(entry => entry.date).map(entry => entry.date.slice(0, 7))])].sort().reverse();
   byId('month').replaceChildren(new Option('All time', 'all'), ...months.map(month =>
     new Option(monthLabel.format(new Date(month + '-02T00:00:00Z')), month)));
   byId('month').value = months.includes(oldMonth) || oldMonth === 'all' ? oldMonth : current;
@@ -73,19 +121,19 @@ function render() {
     const card = document.createElement('div'); card.className = 'card';
     const label = document.createElement('span'); label.textContent = log;
     const value = document.createElement('strong');
-    value.textContent = '—';
+    value.textContent = loaded ? currency.format(entries.reduce((total, entry) => total + (log === 'Total' || log === entry.log ? entry.amount ?? 0 : 0), 0)) : '—';
     card.append(label, value); return card;
   }));
   const logFilter = byId('log').value;
   const visible = entries.filter(entry => logFilter === 'all' || logFilter === entry.log);
   byId('empty').hidden = visible.length > 0;
-  byId('empty').textContent = 'Your expense logs are private in Google Sheets.';
+  byId('empty').textContent = loaded ? 'No expenses match this view.' : 'Loading expense logs…';
   byId('entries').replaceChildren(...visible.map(entry => {
     const li = document.createElement('li'), line = document.createElement('div');
     line.className = 'entry';
     const name = document.createElement('strong'), amount = document.createElement('span'), detail = document.createElement('div');
-    name.textContent = entry.item; amount.textContent = entry.amount;
-    detail.textContent = [entry.date, entry.log, entry.notes].filter(Boolean).join(' · ');
+    name.textContent = entry.item; amount.textContent = entry.amount === null ? entry.amountText : currency.format(entry.amount);
+    detail.textContent = [entry.dateText || entry.date, entry.log, entry.notes].filter(Boolean).join(' · ');
     detail.className = 'secondary'; line.append(name, amount); li.append(line, detail); return li;
   }));
 }
@@ -93,6 +141,9 @@ function render() {
 byId('month').addEventListener('change', render);
 byId('log').addEventListener('change', render);
 render();
+syncLogs();
+setInterval(() => { if (!document.hidden) syncLogs(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncLogs(); });
 </script>
 </body>
 </html>
