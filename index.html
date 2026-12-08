@@ -32,17 +32,18 @@
 </head>
 <body>
 <main>
-  <header><h1>Expense Tracker</h1><p>Personal &amp; Icafe</p></header>
+  <header><h1>Expense Tracker</h1><p>Personal &amp; Computer Shop</p></header>
   <section class="section" aria-labelledby="overviewTitle">
     <h2 id="overviewTitle">Overview</h2>
     <label for="month">Month<select id="month"></select></label>
     <div class="totals" id="totals"></div>
+    <div class="card" style="margin-top:.75rem"><span>Current balance</span><strong id="balance">—</strong><small>All time</small></div>
   </section>
   <section class="section" aria-labelledby="entriesTitle">
     <h2 id="entriesTitle">Expense logs</h2>
     <p id="status" class="secondary" role="status">Loading both logs from Google Sheets…</p>
     <label for="log">Show entries from
-      <select id="log"><option value="all">Both logs</option><option>Icafe</option><option>Personal</option></select>
+      <select id="log"><option value="all">Both logs</option><option value="Icafe">Computer Shop</option><option>Personal</option></select>
     </label>
     <p id="empty" class="secondary">Loading expense logs…</p>
     <ol id="entries"></ol>
@@ -90,11 +91,29 @@ async function readLog(log, gid) {
   });
 }
 
+async function refreshBalance() {
+  const url = new URL('https://docs.google.com/spreadsheets/d/' + workbook + '/gviz/tq');
+  url.search = new URLSearchParams({ gid: '425053867', range: 'A8:B8', headers: '0', tqx: 'out:json' });
+  try {
+    const response = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+    if (!response.ok) throw new Error('Balance request failed');
+    const body = await response.text();
+    const data = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1));
+    const [label, value] = data.table?.rows?.[0]?.c || [];
+    if (data.status !== 'ok' || label?.v !== 'Current balance' || !Number.isFinite(value?.v)) {
+      throw new Error('Balance unavailable');
+    }
+    byId('balance').textContent = currency.format(value.v);
+  } catch {
+    byId('balance').textContent = 'Unavailable';
+  }
+}
+
 async function syncLogs() {
   if (loading) return;
   loading = true;
   try {
-    const [icafe, personal] = await Promise.all([readLog('Icafe', tabs.Icafe), readLog('Personal', tabs.Personal)]);
+    const [icafe, personal] = await Promise.all([readLog('Icafe', tabs.Icafe), readLog('Personal', tabs.Personal), refreshBalance()]);
     logs.Icafe = icafe;
     logs.Personal = personal;
     loaded = true;
@@ -119,7 +138,7 @@ function render() {
     .sort((a, b) => b.date.localeCompare(a.date));
   byId('totals').replaceChildren(...['Icafe', 'Personal', 'Total'].map(log => {
     const card = document.createElement('div'); card.className = 'card';
-    const label = document.createElement('span'); label.textContent = log;
+    const label = document.createElement('span'); label.textContent = log === 'Icafe' ? 'Computer Shop' : log;
     const value = document.createElement('strong');
     value.textContent = loaded ? currency.format(entries.reduce((total, entry) => total + (log === 'Total' || log === entry.log ? entry.amount ?? 0 : 0), 0)) : '—';
     card.append(label, value); return card;
@@ -133,7 +152,7 @@ function render() {
     line.className = 'entry';
     const name = document.createElement('strong'), amount = document.createElement('span'), detail = document.createElement('div');
     name.textContent = entry.item; amount.textContent = entry.amount === null ? entry.amountText : currency.format(entry.amount);
-    detail.textContent = [entry.dateText || entry.date, entry.log, entry.notes].filter(Boolean).join(' · ');
+    detail.textContent = [entry.dateText || entry.date, entry.log === 'Icafe' ? 'Computer Shop' : entry.log, entry.notes].filter(Boolean).join(' · ');
     detail.className = 'secondary'; line.append(name, amount); li.append(line, detail); return li;
   }));
 }
