@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expense Tracker</title>
+<style>
+  :root{font:16px system-ui,sans-serif;color:#211b34;background:#f7f5fb;color-scheme:light}
+  *{box-sizing:border-box}
+  body{margin:0}
+  main{width:min(100% - 2rem, 46rem);margin:2rem auto 3rem}
+  header{background:#302452;color:white;border-radius:1.15rem;padding:1.35rem 1.5rem}
+  h1{font-size:clamp(1.6rem,6vw,2.3rem);margin:0}
+  h2{font-size:1.1rem;margin:0 0 .75rem}
+  p{line-height:1.5;margin:.5rem 0}
+  .section{margin-top:1.1rem;background:white;border:1px solid #e1d9ee;border-radius:1rem;padding:1rem}
+  .tools,.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.65rem}
+  button,input,select{font:inherit}
+  button,select{min-height:2.75rem;border-radius:.55rem;border:1px solid #b6a8ce;padding:.5rem .7rem;color:inherit;background:#fff}
+  button{cursor:pointer;background:#efe7fb;font-weight:650}
+  label{display:grid;gap:.35rem;font-weight:650}
+  .totals{margin-top:.85rem}
+  .card{background:#f3edf9;border-radius:.65rem;padding:.75rem}
+  .card strong{display:block;margin-top:.25rem;font-size:1.2rem;overflow-wrap:anywhere}
+  .secondary{font-size:.875rem;color:#554a69}
+  #status{min-height:1.35rem}
+  #entries{margin:0;padding:0;list-style:none}
+  li{padding:.74rem 0;border-top:1px solid #e9e2f0;overflow-wrap:anywhere}
+  .entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem;align-items:baseline}
+  @media(max-width:400px){main{width:calc(100% - 1rem);margin:.5rem auto 1.5rem}.section{padding:.8rem}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Expense Tracker</h1><p>Personal &amp; Icafe</p></header>
+  <section class="section" aria-labelledby="connectionTitle">
+    <h2 id="connectionTitle">Google Sheets</h2>
+    <div class="tools">
+      <button type="button" id="signIn">Connect Google Sheets</button>
+      <button type="button" id="refresh" disabled>Refresh now</button>
+    </div>
+    <p class="secondary">Refreshes every 30 seconds while this page is open.</p>
+    <p class="secondary" id="status" role="status"></p>
+  </section>
+  <section class="section" aria-labelledby="overviewTitle">
+    <h2 id="overviewTitle">Overview</h2>
+    <label for="month">Month<select id="month"></select></label>
+    <div class="totals" id="totals"></div>
+  </section>
+  <section class="section" aria-labelledby="entriesTitle">
+    <h2 id="entriesTitle">Expense logs</h2>
+    <label for="log">Show entries from
+      <select id="log"><option value="all">Both logs</option><option>Icafe</option><option>Personal</option></select>
+    </label>
+    <p id="empty" class="secondary">Connect Google Sheets to see expenses.</p>
+    <ol id="entries"></ol>
+  </section>
+</main>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+const byId = id => document.getElementById(id);
+const currency = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+const monthLabel = new Intl.DateTimeFormat('en-PH', { month: 'long', year: 'numeric', timeZone: 'Asia/Manila' });
+const logs = { Icafe: [], Personal: [] };
+const config = {
+  clientId: '',
+  spreadsheetId: new URLSearchParams(location.hash.slice(1)).get('sheet') || '',
+};
+const scope = 'https://www.googleapis.com/auth/spreadsheets.readonly';
+let token = '', syncing = false, hasLoaded = false;
+
+function currentMonth() {
+  const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Manila' }).formatToParts(new Date());
+  const year = parts.find(part => part.type === 'year').value;
+  const numericMonth = parts.find(part => part.type === 'month').value;
+  return year + '-' + numericMonth;
+}
+
+function sheetEntries(rows, log) {
+  const entries = [];
+  for (const [date, item, amount, notes] of rows) {
+    if (typeof date !== 'number' || typeof amount !== 'number' || !Number.isFinite(date) || !Number.isFinite(amount)) continue;
+    const timestamp = Date.UTC(1899, 11, 30) + Math.floor(date) * 86400000;
+    const when = new Date(timestamp);
+    if (!Number.isFinite(when.getTime())) continue;
+    entries.push({ log, date: when.toISOString().slice(0, 10), item: String(item || 'Expense'), amount, notes });
+  }
+  return entries;
+}
+
+async function sync() {
+  if (!token || syncing) return;
+  syncing = true;
+  byId('refresh').disabled = true;
+  try {
+    const url = new URL('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(config.spreadsheetId) + '/values:batchGet');
+    url.searchParams.append('ranges', "'Icafe Expenses'!A2:D");
+    url.searchParams.append('ranges', "'Personal Expenses'!A2:D");
+    url.searchParams.set('valueRenderOption', 'UNFORMATTED_VALUE');
+    url.searchParams.set('dateTimeRenderOption', 'SERIAL_NUMBER');
+    const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+    if (response.status === 401) {
+      token = '';
+      hasLoaded = false;
+      logs.Icafe = [];
+      logs.Personal = [];
+      render();
+      throw new Error('Your Google session expired. Connect Google Sheets again.');
+    }
+    if (response.status === 403) throw new Error('Access denied. Check that this Google account can open the spreadsheet.');
+    if (!response.ok) throw new Error('Could not refresh the spreadsheet. Try again shortly.');
+    const data = await response.json();
+    if (data.valueRanges?.length !== 2) throw new Error('The two expense tabs could not be found.');
+    logs.Icafe = sheetEntries(data.valueRanges[0].values || [], 'Icafe');
+    logs.Personal = sheetEntries(data.valueRanges[1].values || [], 'Personal');
+    hasLoaded = true;
+    render();
+    byId('status').textContent = 'Last synced at ' + new Intl.DateTimeFormat('en-PH', { timeStyle: 'short', timeZone: 'Asia/Manila' }).format(new Date()) + ' Manila time.';
+  } catch (error) {
+    byId('status').textContent = error.message;
+  } finally {
+    syncing = false;
+    byId('refresh').disabled = !token;
+  }
+}
+
+function render() {
+  const all = Object.values(logs).flat();
+  const current = currentMonth();
+  const oldMonth = byId('month').value || current;
+  const months = [...new Set([current, ...all.map(entry => entry.date.slice(0, 7))])].sort().reverse();
+  byId('month').replaceChildren(new Option('All time', 'all'), ...months.map(month =>
+    new Option(monthLabel.format(new Date(month + '-02T00:00:00Z')), month)));
+  byId('month').value = months.includes(oldMonth) || oldMonth === 'all' ? oldMonth : current;
+  const selected = byId('month').value;
+  const entries = all.filter(entry => selected === 'all' || entry.date.startsWith(selected))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  byId('totals').replaceChildren(...['Icafe', 'Personal', 'Total'].map(log => {
+    const card = document.createElement('div'); card.className = 'card';
+    const label = document.createElement('span'); label.textContent = log;
+    const value = document.createElement('strong');
+    value.textContent = currency.format(entries.reduce((sum, entry) =>
+      sum + (log === 'Total' || log === entry.log ? entry.amount : 0), 0));
+    card.append(label, value); return card;
+  }));
+  const logFilter = byId('log').value;
+  const visible = entries.filter(entry => logFilter === 'all' || logFilter === entry.log);
+  byId('empty').hidden = visible.length > 0;
+  byId('empty').textContent = hasLoaded ? 'No expenses match this view.' : 'Connect Google Sheets to see expenses.';
+  byId('entries').replaceChildren(...visible.map(entry => {
+    const li = document.createElement('li'), line = document.createElement('div');
+    line.className = 'entry';
+    const name = document.createElement('strong'), amount = document.createElement('span'), detail = document.createElement('div');
+    name.textContent = entry.item; amount.textContent = currency.format(entry.amount);
+    detail.textContent = [entry.date, entry.log, entry.notes].filter(Boolean).join(' · ');
+    detail.className = 'secondary'; line.append(name, amount); li.append(line, detail); return li;
+  }));
+}
+
+byId('signIn').addEventListener('click', () => {
+  if (!/^[A-Za-z0-9_-]{20,}$/.test(config.spreadsheetId)) {
+    byId('status').textContent = 'Open your personal dashboard link with the spreadsheet selected.';
+    return;
+  }
+  if (!config.clientId || !window.google?.accounts?.oauth2) {
+    byId('status').textContent = config.clientId ? 'Google sign-in is still loading.' : 'This site needs a Google OAuth web client ID.';
+    return;
+  }
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: config.clientId,
+    scope,
+    include_granted_scopes: false,
+    callback(response) {
+      if (response.error) {
+        byId('status').textContent = 'Google did not grant access to Sheets.';
+        return;
+      }
+      token = response.access_token;
+      sync();
+    },
+    error_callback() { byId('status').textContent = 'Google sign-in did not finish.'; },
+  });
+  client.requestAccessToken();
+});
+byId('refresh').addEventListener('click', sync);
+byId('month').addEventListener('change', render);
+byId('log').addEventListener('change', render);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+setInterval(() => { if (!document.hidden) sync(); }, 30000);
+render();
+</script>
+</body>
+</html>
